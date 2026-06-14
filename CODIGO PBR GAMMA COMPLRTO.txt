@@ -1,0 +1,1384 @@
+/*
+PBR Gamma Auto-Corrector
+Para 3ds Max 2023 (y versiones anteriores/posteriores)
+Soporta: V-Ray, Corona Renderer y Standard Bitmaps
+*/
+
+try(destroyDialog ::PBRGammaTool)catch()
+
+rollout PBRGammaTool "Corrector Automático Gamma PBR" width:680 height:750
+(
+	label lbl_title "Herramienta de Gamma PBR" style_sunkenedge:true width:660 height:20 align:#center
+	label lbl_desc "Detecta y corrige de forma automática\nel Color Space / Gamma de los mapas PBR.\nCompatible con V-Ray y Corona." height:50 align:#center
+	
+	group "1. Modo de Operación"
+	(
+		radiobuttons rdo_target labels:#("Objetos Seleccionados", "Toda la Escena") default:2 tooltip:"Aplica los cambios únicamente en los materiales de los objetos actualmente seleccionados, o busca en todos los materiales de la escena entera."
+	)
+	
+	group "2. Palabras Clave (Auto-Detección)"
+	(
+		edittext txt_srgb "sRGB (Gamma 2.2 / Auto)" text:"diffuse, albedo, basecolor, color, emissive, emit" labelOnTop:true width:310 across:2 tooltip:"Si el nombre de archivo contiene estas palabras, se pondrá en sRGB."
+		edittext txt_linear "Lineal (Gamma 1.0 / Raw)" text:"normal, bump, rough, gloss, metal, spec, disp, ao, ambient, occlusion, opacity, height" labelOnTop:true width:310 tooltip:"Si el nombre de archivo contiene estas palabras, se pondrá en Lineal."
+		
+		label lbl_spc2 "" height:2
+		edittext txt_decal "Decals (Planos a Proyección)" text:"decal, dirt, logo, graffiti, sticker, label, stain, leak" labelOnTop:true width:640 tooltip:"Palabras clave para identificar materiales usados como Calcomanías sobre geometría plana."
+	)
+	
+	group "3. Tipos de Nodos a Procesar"
+	(
+		checkbox chk_standard "Standard Bitmap" checked:true across:3 tooltip:"Procesa mapas nativos. (Puede demorar si hay mapas muy pesados)."
+		checkbox chk_vray "VRayBitmap" checked:true tooltip:"Procesa mapas VRay."
+		checkbox chk_corona "CoronaBitmap" checked:true tooltip:"Procesa mapas Corona."
+	)
+	
+	group "4. Optimizaciones Adicionales"
+	(
+		checkbox chk_blur "Reducir Blur en Mapas Lineales" checked:true width:310 across:2 tooltip:"Reduce el desenfoque por defecto de 3ds Max en los mapas Normal/Roughness/etc a 0.01."
+		checkbox chk_disp "Optimizar Displacement" checked:true width:310 tooltip:"Extrae automáticamente los mapas de Desplazamiento y los asigna como modificadores."
+		checkbox chk_convert "Convertir Standard Bitmaps a Nativos" checked:true width:310 across:2 tooltip:"Convierte todos los nodos 'Bitmap' de 3ds Max a 'VRayBitmap' o 'CoronaBitmap' automáticamente."
+		checkbox chk_vfb_cc "Forzar VFB Color Correction" checked:true width:310 tooltip:"Fuerza a V-Ray a hornear la corrección de color (sRGB/OCIO) al guardar imágenes."
+	)
+	
+	group "5. Utilidades Avanzadas"
+	(
+		button btn_maketx "CONVERTIR TEXTURAS A .TX" width:310 height:30 across:2 tooltip:"Busca maketx.exe automáticamente, convierte tus texturas pesadas a .tx y las reconecta."
+		button btn_auditNames "AUDITORÍA DE NOMBRES" width:310 height:30 tooltip:"Escanea la escena y renombra automáticamente materiales y objetos basándose en las texturas que tienen aplicadas."
+		
+		button btn_decals "CONVERTIR PLANOS A DECALS" width:310 height:30 across:2 tooltip:"Convierte planos geométricos con materiales de opacidad en objetos VRayDecal/CoronaDecal del mismo tamaño."
+		button btn_consolidate "PURGAR MATERIALES DUPLICADOS" width:310 height:30 tooltip:"Busca materiales clonados idénticos en la escena, los fusiona en uno solo y vaporiza las copias."
+		
+		button btn_collapse "COLAPSAR MODIFICADORES SEGURO" width:310 height:30 across:2 tooltip:"Colapsa inteligentemente la pila de modificadores a Editable Poly puro."
+		button btn_instancer "AUTO-INSTANCIADOR MÁGICO" width:310 height:30 tooltip:"Detecta mallas idénticas importadas como copias y las convierte en instancias."
+		
+		button btn_purge_missing "EXTIRPADOR TEXTURAS PERDIDAS" width:310 height:30 across:2 tooltip:"Localiza rutas de texturas inexistentes y las sustituye por un parche gris neutro."
+		button btn_raytrace "CAPADOR DE REBOTES (Raytrace)" width:310 height:30 tooltip:"Escanea cristales y metales, y aplica un límite estricto de rebotes (Max Depth = 5)."
+		
+		button btn_shadow_cull "APAGAR SOMBRAS SECUNDARIAS" width:310 height:30 across:2 tooltip:"Desactiva el cálculo de sombras de luces decorativas/secundarias. IGNORA soles y cielos para proteger tu iluminación."
+		button btn_shadow_restore "RESTAURAR TODAS LAS SOMBRAS" width:310 height:30 tooltip:"Restaura la capacidad de emitir sombras matemáticas en todas las luces de la escena."
+	)
+	
+	group "6. Frustum Culling (Rendimiento Extremo)"
+	(
+		label lbl_cull_info "Apaga y oculta TODOS los objetos que están a espaldas de la cámara." height:16 width:640 align:#center
+		button btn_culling "CULLING: APAGAR GEOMETRÍA INVISIBLE" width:310 height:30 across:2 tooltip:"Identifica tu cámara activa y oculta automáticamente objetos fuera de encuadre."
+		button btn_uncull "RESTAURAR GEOMETRÍA APAGADA" width:310 height:30 tooltip:"Restaura la visibilidad de los objetos que fueron apagados por el Culling."
+	)
+	
+	button btn_run "APLICAR CORRECCIÓN DE GAMMA Y MAPAS" width:640 height:40 align:#center style_sunkenedge:true
+	progressbar pb_progress value:0 width:640 height:10 align:#center color:green
+	label lbl_status "Estado: Esperando acción..." width:640 align:#center
+	
+	fn matchKeywords str keywordsStr = (
+		local wordsArr = filterString keywordsStr " ,;"
+		for w in wordsArr do (
+			if matchPattern (toLower str) pattern:("*" + (toLower w) + "*") then return true
+		)
+		return false
+	)
+	
+	-- Inteligencia de Nomenclatura: Limpia nombres de texturas
+	fn getCleanTextureName mat = (
+		local bitmaps = getClassInstances Bitmaptexture target:mat
+		local coronaBitmaps = getClassInstances CoronaBitmap target:mat
+		local vrayBitmaps = getClassInstances VRayBitmap target:mat
+		
+		local targetMap = undefined
+		if bitmaps.count > 0 then targetMap = bitmaps[1]
+		else if coronaBitmaps.count > 0 then targetMap = coronaBitmaps[1]
+		else if vrayBitmaps.count > 0 then targetMap = vrayBitmaps[1]
+		
+		if targetMap != undefined do (
+			local fName = ""
+			if classof targetMap == VRayBitmap then (
+				try(fName = targetMap.HDRIMapName)catch()
+				if fName == undefined or fName == "" do try(fName = targetMap.filename)catch()
+			) else (
+				try(fName = targetMap.filename)catch()
+			)
+			
+			if fName != undefined and fName != "" do (
+				local base = getFilenameFile fName
+				-- Limpiar basura común
+				local badWords = #("_4k", "_8k", "4k", "8k", "_diffuse", "diffuse", "_color", "color", "_albedo", "albedo", "_basecolor", "basecolor", "base_color", "_jpg", "_png")
+				local cleanName = toLower base
+				for w in badWords do (
+					local idx = findString cleanName w
+					if idx != undefined do cleanName = replace cleanName idx w.count ""
+				)
+				-- Capitalizar
+				if cleanName.count > 0 do (
+					cleanName[1] = toUpper cleanName[1]
+					return cleanName
+				)
+			)
+		)
+		return undefined
+	)
+	
+	-- Función auxiliar: Localiza el ejecutable maketx.exe de V-Ray
+	fn findMaketx = (
+		local maxRoot = getDir #maxroot
+		local progFiles = systemTools.getEnvVariable "ProgramFiles"
+		local appData = systemTools.getEnvVariable "APPDATA"
+		local maxVerStr = (2000 + ((maxversion())[1] / 1000) - 2) as string
+		
+		local possiblePaths = #(
+			appData + "\\Autodesk\\ApplicationPlugins\\VRay3dsMax" + maxVerStr + "\\bin\\maketx.exe",
+			progFiles + "\\Chaos\\V-Ray\\3ds Max " + maxVerStr + "\\bin\\maketx.exe",
+			progFiles + "\\Chaos Group\\V-Ray\\3ds Max " + maxVerStr + "\\bin\\maketx.exe",
+			maxRoot + "\\plugins\\vrayplugins\\maketx.exe"
+		)
+		
+		for p in possiblePaths do (
+			if doesFileExist p do return p
+		)
+		
+		local manualPath = getOpenFileName caption:"Localiza maketx.exe (En tu carpeta bin de V-Ray)" types:"Ejecutables (*.exe)|*.exe|Todos los archivos (*.*)|*.*|"
+		if manualPath != undefined and doesFileExist manualPath then return manualPath
+		return undefined
+	)
+	
+	-- Función principal: Corrige el gamma según la clase del mapa
+	fn correctMapGamma map srgb_words linear_words processStd processVray processCorona processBlur = (
+		local mapClass = classof map
+		local mapFile = ""
+		
+		-- Obtener la ruta del archivo dependiendo de si es Standard, V-Ray o Corona
+		if mapClass == Bitmaptexture and processStd then (
+			try(mapFile = map.filename)catch()
+		) else if mapClass == VRayBitmap and processVray then (
+			try(mapFile = map.HDRIMapName)catch( try(mapFile = map.filename)catch() )
+		) else if mapClass == CoronaBitmap and processCorona then (
+			try(mapFile = map.filename)catch()
+		)
+		
+		-- Si tenemos una ruta de archivo válida
+		if mapFile != undefined and mapFile != "" do (
+			local isSrgb = matchKeywords mapFile srgb_words
+			local isLinear = matchKeywords mapFile linear_words
+			
+			-- Aplicar cambio solo si detecta la palabra clave
+			if isSrgb or isLinear do (
+				-- Damos prioridad a Lineal por seguridad (ej: un mapa que se llame 'color_normal.png')
+				local setType = if isLinear then #linear else #srgb
+				format "==================================================\n"
+				format "[DEBUG] Procesando Mapa: %\n" (getFilenameFile mapFile)
+				format "[DEBUG] Detección: % | Clase de Nodo: %\n" (if setType == #srgb then "sRGB" else "Lineal") mapClass
+				
+				if mapClass == Bitmaptexture then (
+					local oldBmp = map.bitmap
+					if oldBmp != undefined do (
+						local newBmp = undefined
+						try (
+							-- Intentamos abrir de nuevo la imagen con el nuevo Gamma
+							if setType == #srgb then (
+								newBmp = openbitmap mapFile gamma:#auto
+							) else (
+								newBmp = openbitmap mapFile gamma:1.0
+							)
+						) catch (
+							format "[ERROR] Excepción crítica al abrir el archivo: %\n" mapFile
+						)
+						
+						-- PROTECCIÓN: Solo asignamos el bitmap si se logró cargar correctamente.
+						-- Esto evita que la textura se borre si el archivo original no existe o se movió.
+						if newBmp != undefined then (
+							map.bitmap = newBmp
+							format "[ÉXITO] Standard Bitmap recargado con Gamma: %\n" (if setType == #srgb then "Auto (sRGB)" else "1.0 (Lineal)")
+						) else (
+							format "[ADVERTENCIA] No se pudo recargar '%'. Operación cancelada para proteger el nodo original.\n" mapFile
+						)
+					)
+				) else if mapClass == VRayBitmap then (
+					local changed = false
+					local oldSpace = undefined
+					local newSpace = undefined
+					local propChanged = ""
+					
+					try(oldSpace = map.color_space)catch(try(oldSpace = map.rgbColorSpace)catch())
+					format "==================================================\n[DEBUG VRayBitmap] Archivo: %\n[DEBUG VRayBitmap] Detección esperada: %\n[DEBUG VRayBitmap] Valor ANTES: %\n" mapFile (if setType == #srgb then "sRGB" else "Lineal/Raw") oldSpace
+					
+					if setType == #srgb then (
+						try(map.transferFunctionType = 3; changed = true; propChanged = "transferFunctionType=3 (From 3ds Max)")catch()
+						if not changed do try(map.color_space = 3; changed = true; propChanged = "color_space=3 (From 3ds Max)")catch()
+						if not changed do try(map.color_space = 4; changed = true; propChanged = "color_space=4 (Auto)")catch()
+						if not changed do try(map.color_space = 2; changed = true; propChanged = "color_space=2 (sRGB)")catch() 
+						if not changed do try(map.color_space = 1; changed = true; propChanged = "color_space=1")catch()
+						if not changed do try(map.rgbColorSpace = 0; changed = true; propChanged = "rgbColorSpace=0")catch()
+					) else (
+						-- Para mapas Lineales (Roughness, AO, Normal, etc.)
+						-- En V-Ray 6, color_space = 0 es "None" (que es Raw/Lineal). color_space = 1 es "Inverse Gamma".
+						try(map.color_space = 0; changed = true; propChanged = "color_space=0 (None/Raw)")catch()
+						if not changed do try(
+							map.color_space = 1; 
+							map.color_space_invGamma = 1.0; 
+							changed = true; 
+							propChanged = "color_space=1 (Inverse Gamma 1.0)"
+						)catch()
+						if not changed do try(map.rgbColorSpace = 1; changed = true; propChanged = "rgbColorSpace=1")catch()
+					)
+					
+					if changed then (
+						try(newSpace = map.color_space)catch(try(newSpace = map.rgbColorSpace)catch())
+						format "[ÉXITO] Atributo VRayBitmap modificado: % | Valor DESPUÉS: %\n" propChanged newSpace
+					) else (
+						format "[ERROR] No se pudo actualizar el atributo en este VRayBitmap.\n"
+					)
+				) else if mapClass == CoronaBitmap then (
+					-- Tratamiento para CoronaBitmap
+					local changed = false
+					if setType == #srgb then (
+						try(map.colorSpace = 0; changed = true)catch()
+					) else (
+						try(map.colorSpace = 1; changed = true)catch()
+					)
+					
+					if changed then format "[ÉXITO] Atributo Color Space de CoronaBitmap actualizado correctamente.\n"
+					else format "[ERROR] No se pudo actualizar el atributo en este CoronaBitmap.\n"
+				)
+				
+				-- Aplicar reducción de Blur si es lineal y la opción está activa
+				if setType == #linear and processBlur do (
+					local blurSuccess = false
+					try (
+						if mapClass == Bitmaptexture then (
+							map.coords.blur = 0.01
+							blurSuccess = true
+						) else if mapClass == VRayBitmap then (
+							map.filter_blur = 0.01
+							blurSuccess = true
+						) else if mapClass == CoronaBitmap then (
+							map.filteringBlur = 0.01
+							blurSuccess = true
+						)
+					) catch()
+					if blurSuccess then format "[ÉXITO] Blur reducido a 0.01 para preservar micro-detalles.\n"
+				)
+			)
+		)
+	)
+
+	-- Función auxiliar: Huella dactilar del material
+	fn getMatHash mat = (
+		if mat == undefined do return "none"
+		if classof mat == Multimaterial then (
+			local h = "Multi_" + mat.numsubs as string
+			for i = 1 to mat.numsubs do (
+				local sub = mat.materialList[i]
+				h += "_" + (getMatHash sub)
+			)
+			return h
+		)
+		
+		local h = (classof mat) as string
+		-- Diffuse
+		local diffMap = undefined
+		try(diffMap = mat.texmap_diffuse)catch(try(diffMap = mat.base_color_map)catch())
+		if diffMap != undefined then (
+			local f = ""
+			try(f = diffMap.filename)catch(try(f = diffMap.HDRIMapName)catch())
+			h += "_DMap:" + f
+		) else (
+			local c = black
+			try(c = mat.diffuse)catch(try(c = mat.base_color)catch())
+			h += "_DCol:" + (c as string)
+		)
+		-- Refraction/Opacity
+		local refMap = undefined
+		try(refMap = mat.texmap_refraction)catch(try(refMap = mat.opacity_map)catch())
+		if refMap != undefined then (
+			local f = ""
+			try(f = refMap.filename)catch(try(f = refMap.HDRIMapName)catch())
+			h += "_RMap:" + f
+		) else (
+			local c = black
+			try(c = mat.refraction)catch(try(c = mat.opacity)catch(try(c = mat.transmission_color)catch()))
+			h += "_RCol:" + (c as string)
+		)
+		-- Bump
+		local bmpMap = undefined
+		try(bmpMap = mat.texmap_bump)catch(try(bmpMap = mat.bump_map)catch())
+		if bmpMap != undefined do (
+			local f = ""
+			try(f = bmpMap.filename)catch(try(f = bmpMap.HDRIMapName)catch())
+			h += "_BMap:" + f
+		)
+		-- Reflection
+		local reflMap = undefined
+		try(reflMap = mat.texmap_reflection)catch(try(reflMap = mat.reflection_map)catch())
+		if reflMap != undefined then (
+			local f = ""
+			try(f = reflMap.filename)catch(try(f = reflMap.HDRIMapName)catch())
+			h += "_RefMap:" + f
+		) else (
+			local c = black
+			try(c = mat.reflection)catch(try(c = mat.reflection_color)catch())
+			h += "_RefCol:" + (c as string)
+		)
+		-- Glossiness / Roughness
+		local glossMap = undefined
+		try(glossMap = mat.texmap_reflectionGlossiness)catch(try(glossMap = mat.reflection_roughness_map)catch(try(glossMap = mat.roughness_map)catch()))
+		if glossMap != undefined then (
+			local f = ""
+			try(f = glossMap.filename)catch(try(f = glossMap.HDRIMapName)catch())
+			h += "_GMap:" + f
+		) else (
+			local v = 1.0
+			try(v = mat.reflection_glossiness)catch(try(v = mat.reflection_roughness)catch(try(v = mat.roughness)catch()))
+			h += "_GVal:" + (v as string)
+		)
+		return h
+	)
+
+	-- Función auxiliar: Huella geométrica para instanciación
+	fn getGeomHash obj = (
+		local nv = 0
+		local nf = 0
+		try(
+			nv = getNumVerts obj.mesh
+			nf = getNumFaces obj.mesh
+		)catch(return "invalid")
+		
+		local bbox = nodeLocalBoundingBox obj
+		local diag = length (bbox[2] - bbox[1])
+		-- Redondear a 2 decimales para absorber ínfimas discrepancias de flotantes
+		local diagStr = formattedPrint diag format:".2f"
+		
+		return (nv as string) + "_" + (nf as string) + "_" + diagStr
+	)
+
+	-- Función auxiliar: Identifica si la luz es PRINCIPAL (Sol o Cielo) para no dañarla
+	fn isMainLight lgt = (
+		local cls = toLower ((classof lgt) as string)
+		if matchPattern cls pattern:"*sun*" do return true
+		if matchPattern cls pattern:"*directionallight*" do return true
+		if classof lgt == VRayLight and lgt.type == 1 do return true -- VRay Dome
+		return false
+	)
+
+	on btn_run pressed do (
+		lbl_status.text = "Estado: Recopilando mapas..."
+		pb_progress.value = 0
+		
+		-- Forzar Color Correction de V-Ray si está activado
+		if chk_vfb_cc.checked do (
+			try (
+				vfbControl #ociosaveinfile true
+				vfbControl #lutsaveinfile true
+				vfbControl #srgbsaveinfile true
+				vfbControl #bkgrsaveinfile true
+				
+				if matchPattern (classOf renderers.current as string) pattern:"*VRay*" do (
+					try(renderers.current.output_save_vfb_cc_to_rgb = true)catch()
+					try(renderers.current.vfb_save_color_corrections = true)catch()
+					try(renderers.current.output_rawSaveColorCorrections = true)catch()
+				)
+				format "==================================================\n[ÉXITO] Se forzó a V-Ray a guardar el VFB Color Correction en el archivo final.\n"
+			) catch (
+				format "[ERROR] No se pudo forzar el VFB Color Correction. V-Ray podría no estar activo o es una versión no compatible.\n"
+			)
+		)
+		
+		local srgb_w = txt_srgb.text
+		local linear_w = txt_linear.text
+		
+		local targetMats = #()
+		
+		if rdo_target.state == 1 then (
+			-- Modo Selección
+			if selection.count == 0 do (
+				messageBox "Por favor, selecciona al menos un objeto en la escena." title:"Advertencia"
+				lbl_status.text = "Estado: Cancelado. Sin selección."
+				return()
+			)
+			for obj in selection where obj.material != undefined do (
+				appendIfUnique targetMats obj.material
+			)
+		) else (
+			-- Modo Toda la Escena
+			for m in scenematerials do appendIfUnique targetMats m
+			
+			-- Incluir materiales/mapas flotantes en el Slate Material Editor
+			if sme != undefined do (
+				for i = 1 to sme.GetNumViews() do (
+					local view = sme.GetView i
+					for j = 1 to view.GetNumNodes() do (
+						local smenode = view.GetNode j
+						local ref = undefined
+						try(ref = smenode.reference)catch()
+						if ref != undefined do (
+							if isKindOf ref Material or isKindOf ref TextureMap do appendIfUnique targetMats ref
+						)
+					)
+				)
+			)
+		)
+		
+		-- ==========================================
+		-- FASE 0: CONVERSIÓN DE BITMAPS A NATIVOS
+		-- ==========================================
+		if chk_convert.checked do (
+			lbl_status.text = "Estado: Convirtiendo Standard Bitmaps..."
+			local rendClass = toLower (classof renderers.current as string)
+			local isVRayRend = (matchPattern rendClass pattern:"*vray*" or matchPattern rendClass pattern:"*v_ray*")
+			local isCoronaRend = matchPattern rendClass pattern:"*corona*"
+			
+			format "==================================================\n[DEBUG] Iniciando Conversión a Nativos...\n[DEBUG] Motor detectado: %\n" rendClass
+			
+			if isVRayRend or isCoronaRend do (
+				local allStdBitmaps = #()
+				for m in targetMats do (
+					local bMats = getClassInstances Bitmaptexture target:m
+					for b in bMats do appendIfUnique allStdBitmaps b
+				)
+				
+				for oldBmp in allStdBitmaps do (
+					local fname = oldBmp.filename
+					if fname != undefined and fname != "" do (
+						local newBmp = undefined
+						
+						try (
+							if isVRayRend and classof VRayBitmap != undefined then (
+								newBmp = VRayBitmap()
+								try(newBmp.HDRIMapName = fname)catch(try(newBmp.filename = fname)catch())
+								newBmp.name = oldBmp.name
+							) else if isCoronaRend and classof CoronaBitmap != undefined then (
+								newBmp = CoronaBitmap()
+								try(newBmp.filename = fname)catch()
+								newBmp.name = oldBmp.name
+							)
+						) catch()
+						
+						if newBmp != undefined do (
+							-- Transferir coordenadas UVW básicas
+							try(newBmp.coords.U_Tiling = oldBmp.coords.U_Tiling)catch()
+							try(newBmp.coords.V_Tiling = oldBmp.coords.V_Tiling)catch()
+							try(newBmp.coords.U_Offset = oldBmp.coords.U_Offset)catch()
+							try(newBmp.coords.V_Offset = oldBmp.coords.V_Offset)catch()
+							try(newBmp.coords.W_Angle = oldBmp.coords.W_Angle)catch()
+							try(newBmp.coords.blur = oldBmp.coords.blur)catch()
+							
+							-- Reemplazar nodo en toda la escena (incluye su conexion al material!)
+							replaceInstances oldBmp newBmp
+							format "==================================================\n[ÉXITO] Bitmap convertido 1:1: %\n" fname
+						)
+					)
+				)
+			)
+		)
+		
+		local pStd = chk_standard.checked
+		local pVry = chk_vray.checked
+		local pCor = chk_corona.checked
+		local pBlur = chk_blur.checked
+		
+		-- Recolectar mapas de texturas asociados a esos materiales
+		local allMaps = #()
+		for m in targetMats do (
+			if pStd do (
+				local bMats = getClassInstances Bitmaptexture target:m
+				for b in bMats do appendIfUnique allMaps b
+			)
+			if pVry do (
+				try (
+					local vMats = getClassInstances VRayBitmap target:m
+					for v in vMats do appendIfUnique allMaps v
+				) catch()
+			)
+			if pCor do (
+				try (
+					local cMats = getClassInstances CoronaBitmap target:m
+					for c in cMats do appendIfUnique allMaps c
+				) catch()
+			)
+		)
+		
+		if allMaps.count == 0 do (
+			messageBox "No se encontraron mapas de textura para analizar." title:"Información"
+			lbl_status.text = "Estado: Completado. 0 mapas encontrados."
+			return()
+		)
+		
+		lbl_status.text = ("Estado: Procesando " + allMaps.count as string + " mapas...")
+		
+		local step = 100.0 / allMaps.count
+		for i = 1 to allMaps.count do (
+			correctMapGamma allMaps[i] srgb_w linear_w pStd pVry pCor pBlur
+			pb_progress.value = i * step
+		)
+		
+		-- ==========================================
+		-- FASE 2: OPTIMIZACIÓN DE DISPLACEMENT
+		-- ==========================================
+		local pDisp = chk_disp.checked
+		
+		if pDisp do (
+			lbl_status.text = "Estado: Optimizando mapas de Displacement..."
+			local targetObjs = if rdo_target.state == 1 then (selection as array) else (geometry as array)
+			
+			for m in targetMats do (
+				local dispMap = undefined
+				local matType = #none
+				
+				-- Detección ultra-robusta del slot de displacement (compatible con V-Ray, Corona, Physical, Legacy)
+				if hasProperty m "texmap_displacement" and m.texmap_displacement != undefined then (
+					dispMap = m.texmap_displacement
+					m.texmap_displacement = undefined -- Desconectar del material para optimizar RAM
+					if matchPattern (classof m as string) pattern:"*VRay*" then matType = #vray else matType = #corona
+				) else if hasProperty m "displacement_map" and m.displacement_map != undefined then (
+					dispMap = m.displacement_map
+					m.displacement_map = undefined -- Desconectar del material Physical
+					if matchPattern (classof renderers.current as string) pattern:"*VRay*" then matType = #vray else matType = #corona
+				)
+				
+				if dispMap != undefined do (
+					-- Buscar TODOS los objetos de la escena que tienen aplicado este material
+					local objsWithMat = for o in targetObjs where o.material == m collect o
+					local modName = "Opt_Displacement"
+					
+					for o in objsWithMat do (
+						-- Evitamos duplicar modificadores si el script se ejecuta 2 veces
+						local hasMod = false
+						for modifier in o.modifiers where modifier.name == modName do hasMod = true
+						
+						if not hasMod do (
+							try (
+								if matType == #vray then (
+									local vMod = VRayDisplacementMod()
+									vMod.name = modName
+									vMod.texmap = dispMap
+									vMod.amount = 1.0
+									vMod.edgeLength = 4.0 -- Configuración optimizada de Edge Length (Pixeles)
+									addModifier o vMod
+									format "==================================================\n[ÉXITO] Añadido VRayDisplacementMod optimizado a '%'.\n" o.name
+								) else if matType == #corona then (
+									local cMod = CoronaDisplacementMod()
+									cMod.name = modName
+									cMod.map = dispMap
+									cMod.maxLevel = 1.0
+									addModifier o cMod
+									format "==================================================\n[ÉXITO] Añadido CoronaDisplacementMod optimizado a '%'.\n" o.name
+								)
+							) catch (
+								format "[ERROR] No se pudo crear el modificador de Displacement para el objeto '%'. (¿Está instalado el motor de render?)\n" o.name
+							)
+						)
+					)
+				)
+			)
+		)
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Proceso Completado con éxito!"
+		messageBox ("Se han analizado y corregido mapas y materiales.\n¡Proceso finalizado con éxito!") title:"PBR AI Tool"
+	)
+	
+	on btn_maketx pressed do (
+		local maketxPath = findMaketx()
+		if maketxPath == undefined do (
+			messageBox "No se pudo localizar maketx.exe en tu sistema. Operación cancelada." title:"Error: maketx.exe no encontrado"
+			return()
+		)
+		
+		lbl_status.text = "Estado: Preparando conversión a .TX..."
+		pb_progress.value = 0
+		
+		-- 1. Recopilar materiales objetivo
+		local targetMats = #()
+		if rdo_target.state == 1 then (
+			if selection.count == 0 do (
+				messageBox "Selecciona al menos un objeto." title:"Advertencia"
+				lbl_status.text = "Estado: Cancelado."
+				return()
+			)
+			for obj in selection where obj.material != undefined do appendIfUnique targetMats obj.material
+		) else (
+			for m in scenematerials do appendIfUnique targetMats m
+		)
+		
+		-- 2. Recopilar todos los nodos de Bitmap
+		local allBmps = #()
+		for m in targetMats do (
+			for b in (getClassInstances Bitmaptexture target:m) do appendIfUnique allBmps b
+			try(for b in (getClassInstances VRayBitmap target:m) do appendIfUnique allBmps b)catch()
+			try(for b in (getClassInstances CoronaBitmap target:m) do appendIfUnique allBmps b)catch()
+		)
+		
+		-- 3. Identificar archivos únicos (sin contar los que ya son .tx / .exr)
+		local uniqueOrigFiles = #()
+		local uniqueOutFiles = #()
+		local uniqueNodesList = #()
+		
+		for bmp in allBmps do (
+			local f = undefined
+			if classof bmp == Bitmaptexture then f = bmp.filename
+			else if classof bmp == VRayBitmap then (try(f = bmp.HDRIMapName)catch(); if f == undefined or f == "" do try(f=bmp.filename)catch())
+			else if classof bmp == CoronaBitmap then try(f = bmp.filename)catch()
+			
+			if f != undefined and f != "" do (
+				local ext = toLower (getFilenameType f)
+				if ext != ".tx" and ext != ".exr" and ext != ".hdr" do (
+					local fLower = toLower f
+					local idx = findItem uniqueOrigFiles fLower
+					
+					if idx == 0 then (
+						append uniqueOrigFiles fLower
+						local outTx = getFilenamePath f + getFilenameFile f + ".tx"
+						append uniqueOutFiles outTx
+						append uniqueNodesList #(bmp)
+					) else (
+						append uniqueNodesList[idx] bmp
+					)
+				)
+			)
+		)
+		
+		if uniqueOrigFiles.count == 0 do (
+			messageBox "No se encontraron texturas JPG/PNG/TIF convertibles." title:"Aviso"
+			return()
+		)
+		
+		-- 4. Bucle de Conversión (Segundo Plano)
+		format "==================================================\n[DEBUG TX] Iniciando conversión masiva usando maketx.exe...\n"
+		local step = 100.0 / uniqueOrigFiles.count
+		local successCount = 0
+		
+		for i = 1 to uniqueOrigFiles.count do (
+			local origF = uniqueOrigFiles[i]
+			local outTx = uniqueOutFiles[i]
+			
+			lbl_status.text = "Convirtiendo: " + (getFilenameFile origF) + " ..."
+			
+			-- Si el archivo .tx no existe aún, se procesa en consola de DOS
+			if not (doesFileExist outTx) do (
+				-- FIX: cmd.exe tiene un bug donde recorta las comillas si la cadena entera empieza y termina con ellas.
+				-- La solución en MaxScript es envolver TODO el comando en un par de comillas adicionales.
+				local cmd = "\"\"" + maketxPath + "\" -v -u \"" + origF + "\" -o \"" + outTx + "\"\""
+				format "[DEBUG TX] Ejecutando: %\n" cmd
+				HiddenDOSCommand cmd donotwait:false
+			)
+			
+			-- Verificar y reconectar
+			if doesFileExist outTx do (
+				successCount += 1
+				for bmp in uniqueNodesList[i] do (
+					if classof bmp == Bitmaptexture then bmp.filename = outTx
+					else if classof bmp == VRayBitmap then (try(bmp.HDRIMapName = outTx)catch(); try(bmp.filename = outTx)catch())
+					else if classof bmp == CoronaBitmap then try(bmp.filename = outTx)catch()
+				)
+				format "[ÉXITO TX] Generado y enrutado: %\n" outTx
+			)
+			
+			pb_progress.value = i * step
+		)
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Conversión a .TX finalizada!"
+		messageBox ("Proceso finalizado exitosamente.\nSe han convertido y/o reconectado " + successCount as string + " texturas a formato .TX tileado.") title:"PBR AI Tool - TX Converter"
+	)
+	
+	on btn_decals pressed do (
+		local isVRayRend = matchPattern (toLower (classof renderers.current as string)) pattern:"*v*ray*" or matchPattern (toLower (classof renderers.current as string)) pattern:"*v_ray*"
+		local isCoronaRend = matchPattern (toLower (classof renderers.current as string)) pattern:"*corona*"
+		
+		if not isVRayRend and not isCoronaRend do (
+			messageBox "Debes tener V-Ray o Corona Renderer activo para crear Decals nativos." title:"Motor No Soportado"
+			return()
+		)
+		
+		local targetObjs = #()
+		local isExplicitSelection = false
+		
+		if selection.count > 0 then (
+			-- Si el usuario tiene algo seleccionado, asumimos que quiere usar selección explícita
+			-- sin importar lo que diga el RadioButton. ¡UX a prueba de balas!
+			isExplicitSelection = true
+			for obj in selection where superclassof obj == GeometryClass do appendIfUnique targetObjs obj
+		) else (
+			-- Si no tiene nada seleccionado, forzamos a buscar en toda la escena basándonos en nombres
+			isExplicitSelection = false
+			for obj in geometry do appendIfUnique targetObjs obj
+		)
+		
+		local decalWordsStr = txt_decal.text
+		local objectsToProcess = #()
+		
+		for obj in targetObjs do (
+			local matName = if obj.material != undefined then obj.material.name else ""
+			local objName = obj.name
+			
+			-- Flexibilidad Extrema: Si el usuario seleccionó el objeto a mano, lo convertimos sin importar el nombre o si tiene material.
+			if isExplicitSelection or matchKeywords matName decalWordsStr or matchKeywords objName decalWordsStr then (
+				append objectsToProcess obj
+			)
+		)
+		
+		if objectsToProcess.count == 0 do (
+			messageBox "No se encontraron geometrías válidas. Asegúrate de seleccionarlas o de que sus nombres coincidan con las palabras clave." title:"Aviso"
+			return()
+		)
+		
+		lbl_status.text = "Estado: Convirtiendo planos a Decals..."
+		pb_progress.value = 0
+		
+		local step = 100.0 / objectsToProcess.count
+		local successCount = 0
+		local objectsToDelete = #()
+		
+		for i = 1 to objectsToProcess.count do (
+			local obj = objectsToProcess[i]
+			try (
+				local tempMesh = snapshotAsMesh obj
+				local faceNormal = [0,0,1]
+				if tempMesh.numfaces > 0 do faceNormal = normalize (getFaceNormal tempMesh 1)
+				free tempMesh
+				
+				local x_axis = normalize obj.transform.row1
+				local y_axis = normalize obj.transform.row2
+				local z_axis = normalize obj.transform.row3
+				
+				local dotX = abs (dot x_axis faceNormal)
+				local dotY = abs (dot y_axis faceNormal)
+				local dotZ = abs (dot z_axis faceNormal)
+				
+				local newX, newY, newZ
+				local bb = nodeLocalBoundingBox obj
+				local sizeX = bb[2].x - bb[1].x
+				local sizeY = bb[2].y - bb[1].y
+				local sizeZ = bb[2].z - bb[1].z
+				local decalW, decalL
+				
+				if dotZ > dotX and dotZ > dotY then (
+					newZ = if (dot z_axis faceNormal) > 0 then z_axis else -z_axis
+					newX = x_axis
+					decalW = sizeX; decalL = sizeY
+				) else if dotY > dotX and dotY > dotZ then (
+					newZ = if (dot y_axis faceNormal) > 0 then y_axis else -y_axis
+					newX = x_axis
+					decalW = sizeX; decalL = sizeZ
+				) else (
+					newZ = if (dot x_axis faceNormal) > 0 then x_axis else -x_axis
+					newX = -z_axis
+					decalW = sizeZ; decalL = sizeY
+				)
+				
+				newY = normalize (cross newZ newX)
+				newX = normalize (cross newY newZ)
+				local finalMatrix = matrix3 newX newY newZ obj.transform.pos
+				
+				if decalW < 0.1 do decalW = 10.0
+				if decalL < 0.1 do decalL = 10.0
+				
+				local newDecal = undefined
+				if isVRayRend and classof VRayDecal != undefined then (
+					newDecal = VRayDecal()
+					newDecal.width = decalW
+					newDecal.length = decalL
+				) else if isCoronaRend and classof CoronaDecal != undefined then (
+					newDecal = CoronaDecal()
+					newDecal.width = decalW
+					newDecal.length = decalL
+				)
+				
+				if newDecal != undefined then (
+					newDecal.transform = finalMatrix
+					
+					local depthVal = (decalW + decalL) * 0.2
+					if depthVal < 10.0 do depthVal = 10.0
+					try(newDecal.height = depthVal)catch()
+					try(newDecal.projection_depth = depthVal)catch()
+					try(newDecal.depth = depthVal)catch()
+					try(newDecal.limit_direction = depthVal)catch()
+					
+					-- Ángulo de Normales: Si la pared tiene rugosidad o Displacement, un ángulo de 0 hace que
+					-- la proyección falle en las partes curvas de los ladrillos. 89 grados asegura que pinte todo
+					-- lo que mire hacia el frente.
+					try(newDecal.normal_angle = 89.0)catch()
+					try(newDecal.angleLimit = 89.0)catch() -- Posible nombre en Corona
+					
+					-- Mover el Decal ligeramente en su propio eje +Z para alejarlo de la pared
+					-- y asegurar que proyecte limpiamente hacia atrás (-Z)
+					try(in coordsys local move newDecal [0, 0, depthVal * 0.5])catch()
+					
+					newDecal.material = obj.material
+					newDecal.name = obj.name + "_Decal"
+					
+					append objectsToDelete obj
+					successCount += 1
+				)
+			) catch (
+				format "[ERROR DECAL] No se pudo convertir el objeto %\n" obj.name
+			)
+			pb_progress.value = i * step
+		)
+		
+		if objectsToDelete.count > 0 do (
+			delete objectsToDelete
+		)
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Conversión a Decals finalizada!"
+		messageBox ("Proceso finalizado exitosamente.\nSe han convertido " + successCount as string + " planos a objetos Decal nativos.") title:"PBR AI Tool - Decals"
+	)
+	
+	on btn_auditNames pressed do (
+		lbl_status.text = "Estado: Auditando Nomenclatura Estricta..."
+		pb_progress.value = 0
+		
+		local matsRenamed = 0
+		local objsRenamed = 0
+		
+		-- 1. Renombrar Materiales Genéricos
+		local genericMatPatterns = #("*Material #*", "*Default*")
+		for mat in sceneMaterials do (
+			local isGeneric = false
+			for p in genericMatPatterns do (
+				if matchPattern mat.name pattern:p do isGeneric = true
+			)
+			if isGeneric do (
+				local smartName = getCleanTextureName mat
+				if smartName != undefined then (
+					mat.name = "M_" + smartName
+					matsRenamed += 1
+				) else (
+					mat.name = "M_Color_" + (random 1000 9999) as string
+					matsRenamed += 1
+				)
+			)
+		)
+		
+		pb_progress.value = 50
+		
+		-- 2. Renombrar Objetos Genéricos
+		local genericObjPatterns = #("Box0*", "Plane0*", "Sphere0*", "Cylinder0*", "Line0*", "Object*", "Shape0*")
+		for obj in geometry do (
+			local isGeneric = false
+			for p in genericObjPatterns do (
+				if matchPattern obj.name pattern:p do isGeneric = true
+			)
+			if isGeneric do (
+				if obj.material != undefined then (
+					local mName = obj.material.name
+					if matchPattern mName pattern:"M_*" do mName = substring mName 3 -1
+					obj.name = "O_" + mName + "_" + (random 100 999) as string
+				) else (
+					local cName = classof obj as string
+					obj.name = "O_" + cName + "_" + (random 100 999) as string
+				)
+				objsRenamed += 1
+			)
+		)
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Auditoría completada!"
+		messageBox ("Auditoría y Renombrado completados.\n\nMateriales arreglados: " + matsRenamed as string + "\nObjetos arreglados: " + objsRenamed as string + "\n\nSe han aplicado las convenciones de estudio (M_ y O_).") title:"Naming Convention Enforcer"
+	)
+	
+	on btn_culling pressed do (
+		local cam = getActiveCamera()
+		if cam == undefined and selection.count == 1 and superclassof selection[1] == camera do cam = selection[1]
+		
+		if cam == undefined do (
+			messageBox "Debes seleccionar una Cámara o estar mirándola en el visor activo para usar el Culling." title:"Aviso de Culling"
+			return()
+		)
+		
+		lbl_status.text = "Estado: Calculando Frustum Culling..."
+		pb_progress.value = 0
+		
+		local fovVal = 60.0
+		try(if isProperty cam #fov do fovVal = cam.fov)catch()
+		
+		local camPos = cam.transform.pos
+		local camDir = -cam.transform.row3
+		-- Ampliar el cono al 180% del FOV para garantizar que las esquinas horizontales de los monitores 16:9 entren bien
+		local maxAngle = (fovVal * 0.5) * 1.8 
+		
+		local culledCount = 0
+		local totalGeom = geometry as array
+		local step = 100.0 / (if totalGeom.count > 0 then totalGeom.count else 1)
+		
+		for i = 1 to totalGeom.count do (
+			local obj = totalGeom[i]
+			if not obj.isHidden and obj.renderable and obj != cam then (
+				local bbMin = obj.min
+				local bbMax = obj.max
+				local center = (bbMin + bbMax) * 0.5
+				local radius = length (bbMax - bbMin) * 0.5
+				
+				local v = center - camPos
+				local dist = length v
+				
+				if dist > radius then (
+					local dir = normalize v
+					local dotProd = dot dir camDir
+					if dotProd > 1.0 do dotProd = 1.0
+					if dotProd < -1.0 do dotProd = -1.0
+					
+					local objAngle = acos dotProd
+					local angularRadius = atan (radius / dist)
+					
+					if (objAngle - angularRadius) > maxAngle then (
+						-- Marcamos al objeto como apagado por este script, para no restaurar cosas que tú escondiste a propósito
+						setUserProp obj "PBR_Culled" true
+						obj.renderable = false
+						obj.isHidden = true
+						culledCount += 1
+					)
+				)
+			)
+			pb_progress.value = i * step
+		)
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Frustum Culling completado!"
+		messageBox ("Se han apagado y ocultado " + culledCount as string + " objetos que estaban a tus espaldas o fuera de cámara.\n\n¡Memoria RAM liberada!") title:"Frustum Culling"
+	)
+	
+	on btn_uncull pressed do (
+		lbl_status.text = "Estado: Restaurando geometría de la escena..."
+		pb_progress.value = 0
+		local restoredCount = 0
+		local totalGeom = geometry as array
+		local step = 100.0 / (if totalGeom.count > 0 then totalGeom.count else 1)
+		
+		for i = 1 to totalGeom.count do (
+			local obj = totalGeom[i]
+			local isCulled = getUserProp obj "PBR_Culled"
+			if isCulled == true do (
+				obj.renderable = true
+				obj.isHidden = false
+				setUserProp obj "PBR_Culled" false
+				restoredCount += 1
+			)
+			pb_progress.value = i * step
+		)
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Restauración completada!"
+		messageBox ("Se han encendido y restaurado " + restoredCount as string + " objetos a su estado original.") title:"Frustum Culling"
+	)
+	
+	on btn_consolidate pressed do (
+		lbl_status.text = "Estado: Escaneando huellas dactilares de materiales..."
+		pb_progress.value = 0
+		
+		local targetObjs = if rdo_target.state == 1 then (selection as array) else (geometry as array)
+		if targetObjs.count == 0 do (
+			messageBox "No hay objetos válidos para procesar." title:"Aviso"
+			return()
+		)
+		
+		local hashDictKeys = #()
+		local hashDictVals = #()
+		local consolidatedCount = 0
+		local step = 100.0 / targetObjs.count
+		
+		for i = 1 to targetObjs.count do (
+			local obj = targetObjs[i]
+			if obj.material != undefined do (
+				local hashStr = getMatHash obj.material
+				local idx = findItem hashDictKeys hashStr
+				
+				if idx == 0 then (
+					-- Es el primero de su tipo, lo guardamos como Maestro
+					append hashDictKeys hashStr
+					append hashDictVals obj.material
+				) else (
+					-- Es un clon, reasignamos la geometría al maestro
+					if obj.material != hashDictVals[idx] do (
+						obj.material = hashDictVals[idx]
+						consolidatedCount += 1
+					)
+				)
+			)
+			pb_progress.value = i * step
+		)
+		
+		-- Forzar purga de RAM y Escena de 3ds Max
+		gc()
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Purga de clones completada!"
+		messageBox ("Se han reasignado y purgado " + consolidatedCount as string + " materiales clonados.\n\nEl tiempo de 'Translating Scene' antes del render debería mejorar drásticamente.") title:"Material Consolidator"
+	)
+	
+	on btn_collapse pressed do (
+		lbl_status.text = "Estado: Escaneando objetos de forma segura..."
+		pb_progress.value = 0
+		
+		local targetObjs = if rdo_target.state == 1 then (selection as array) else (geometry as array + shapes as array)
+		if targetObjs.count == 0 do (
+			messageBox "No hay objetos válidos para procesar." title:"Aviso"
+			return()
+		)
+		
+		local safeObjs = #()
+		for obj in targetObjs do (
+			if superclassof obj == GeometryClass or superclassof obj == shape then (
+				local className = toLower ((classof obj) as string)
+				-- Filtro de Protección contra Plugins Masivos y Proxies
+				if not (matchPattern className pattern:"*proxy*") and 
+				   not (matchPattern className pattern:"*forest*") and 
+				   not (matchPattern className pattern:"*railclone*") and 
+				   not (matchPattern className pattern:"*vrayfur*") and 
+				   not (matchPattern className pattern:"*vrayinstancer*") then (
+					
+					if obj.modifiers.count > 0 then (
+						local hasDangerMod = false
+						-- Filtro de Protección contra Modificadores Animados o Dinámicos
+						for m in obj.modifiers do (
+							local modClass = toLower ((classof m) as string)
+							if matchPattern modClass pattern:"*skin*" or
+							   matchPattern modClass pattern:"*physique*" or
+							   matchPattern modClass pattern:"*morpher*" or
+							   matchPattern modClass pattern:"*point*cache*" or
+							   matchPattern modClass pattern:"*cloth*" or
+							   matchPattern modClass pattern:"*hair*" or
+							   matchPattern modClass pattern:"*vraydisp*" then (
+								   hasDangerMod = true
+								   exit
+							)
+						)
+						if not hasDangerMod do append safeObjs obj
+					)
+				)
+			)
+		)
+		
+		if safeObjs.count == 0 do (
+			messageBox "Ningún objeto en tu escena requiere colapsarse o todos están blindados por el filtro de seguridad." title:"Colapsador Seguro"
+			pb_progress.value = 100
+			lbl_status.text = "Estado: Optimizado."
+			return()
+		)
+		
+		lbl_status.text = "Estado: Colapsando pilas de modificadores..."
+		local collapsedCount = 0
+		local step = 100.0 / safeObjs.count
+		
+		-- Deshabilitamos el refresco de pantalla para máxima velocidad y evitar cuelgues
+		with redraw off (
+			for i = 1 to safeObjs.count do (
+				local obj = safeObjs[i]
+				try (
+					collapseStack obj
+					-- Inmediatamente forzamos el paso a Editable Poly moderno (Mucho más ligero en RAM que Editable Mesh)
+					convertToPoly obj
+					collapsedCount += 1
+				) catch ()
+				pb_progress.value = i * step
+			)
+		)
+		
+		-- Forzamos la limpieza de la RAM tras operaciones pesadas de geometría
+		gc()
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Colapso seguro finalizado!"
+		messageBox ("¡Operación completada exitosamente!\n\nSe han colapsado y optimizado " + collapsedCount as string + " objetos a Editable Poly puro.\n\nTu escena guardará muchísimo más rápido y el Viewport fluirá mejor.") title:"Colapsador Seguro"
+	)
+	
+	on btn_instancer pressed do (
+		lbl_status.text = "Estado: Escaneando topología matemática..."
+		pb_progress.value = 0
+		
+		local targetObjs = if rdo_target.state == 1 then (selection as array) else (geometry as array)
+		if targetObjs.count == 0 do (
+			messageBox "No hay objetos geométricos válidos para procesar." title:"Aviso"
+			return()
+		)
+		
+		local processedObjs = #()
+		local hashDictKeys = #()
+		local hashDictVals = #()
+		local instanceCount = 0
+		local step = 100.0 / targetObjs.count
+		
+		-- Apagamos el historial de deshacer (Undo) temporalmente para no reventar la RAM
+		with undo off (
+			for i = 1 to targetObjs.count do (
+				local obj = targetObjs[i]
+				
+				if superclassof obj == GeometryClass and (classof obj != TargetObject) then (
+					-- Solo lo procesamos si no lo hemos marcado antes (ej. siendo parte de otra instancia)
+					if findItem processedObjs obj == 0 then (
+						
+						-- Registrar este objeto y TODAS sus instancias para no volver a mirarlas
+						local insts = #()
+						InstanceMgr.GetInstances obj &insts
+						for inst in insts do appendIfUnique processedObjs inst
+						
+						local h = getGeomHash obj
+						if h != "invalid" do (
+							local idx = findItem hashDictKeys h
+							
+							if idx == 0 then (
+								-- Es un diseño nuevo, lo guardamos como el Maestro
+								append hashDictKeys h
+								append hashDictVals obj
+							) else (
+								-- ¡Encontramos un clon independiente! Lo amarramos como instancia
+								local masterObj = hashDictVals[idx]
+								if obj != masterObj do (
+									try(
+										instanceReplace obj masterObj
+										instanceCount += 1
+									)catch()
+								)
+							)
+						)
+					)
+				)
+				pb_progress.value = i * step
+			)
+		)
+		
+		gc()
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Instanciación masiva completada!"
+		messageBox ("¡Ahorro brutal de Memoria RAM conseguido!\n\nSe han detectado y fusionado " + instanceCount as string + " mallas independientes convirtiéndolas en Instancias verdaderas.\n\nV-Ray procesará tu escena a la velocidad de la luz.") title:"Auto-Instanciador Mágico"
+	)
+	
+	on btn_purge_missing pressed do (
+		lbl_status.text = "Estado: Escaneando Asset Tracker..."
+		pb_progress.value = 0
+		
+		-- 1. Fabricar el "Parche Neutral" de 4x4 píxeles (0 RAM)
+		local dummyPath = (getDir #temp) + "\\pbr_dummy_missing.jpg"
+		if not doesFileExist dummyPath do (
+			local b = bitmap 4 4 color:(color 128 128 128)
+			b.filename = dummyPath
+			save b
+			close b
+		)
+		
+		local purgedCount = 0
+		local stdMaps = getClassInstances Bitmaptexture
+		local vrayMaps = getClassInstances VRayBitmap
+		local coronaMaps = getClassInstances CoronaBitmap
+		
+		local totalMaps = stdMaps.count + vrayMaps.count + coronaMaps.count
+		local currentProg = 0
+		local step = 100.0 / (if totalMaps > 0 then totalMaps else 1)
+		
+		-- 2. Escanear y Operar: Standard Bitmaps
+		for map in stdMaps do (
+			local f = map.filename
+			if f != undefined and f != "" then (
+				if not doesFileExist f do (
+					try(map.filename = dummyPath; purgedCount += 1)catch()
+				)
+			)
+			currentProg += 1
+			pb_progress.value = currentProg * step
+		)
+		
+		-- 3. Escanear y Operar: VRayBitmaps
+		for map in vrayMaps do (
+			local f = undefined
+			try(f = map.HDRIMapName)catch()
+			if f != undefined and f != "" then (
+				if not doesFileExist f do (
+					try(map.HDRIMapName = dummyPath; purgedCount += 1)catch()
+				)
+			)
+			currentProg += 1
+			pb_progress.value = currentProg * step
+		)
+		
+		-- 4. Escanear y Operar: CoronaBitmaps
+		for map in coronaMaps do (
+			local f = undefined
+			try(f = map.filename)catch()
+			if f != undefined and f != "" then (
+				if not doesFileExist f do (
+					try(map.filename = dummyPath; purgedCount += 1)catch()
+				)
+			)
+			currentProg += 1
+			pb_progress.value = currentProg * step
+		)
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Purga de Asset Tracker completada!"
+		messageBox ("¡Escena curada exitosamente!\n\nSe han extirpado " + purgedCount as string + " texturas perdidas que congelaban 3ds Max.\n\nHan sido reemplazadas por un micro-parche gris neutro. Tu Asset Tracker ahora está limpio y V-Ray renderizará al instante.") title:"Extirpador de Vínculos"
+	)
+	
+	on btn_raytrace pressed do (
+		lbl_status.text = "Estado: Optimizando Materiales V-Ray..."
+		pb_progress.value = 0
+		
+		local vrayMats = getClassInstances VRayMtl
+		local optimizedCount = 0
+		local step = 100.0 / (if vrayMats.count > 0 then vrayMats.count else 1)
+		
+		for i = 1 to vrayMats.count do (
+			local m = vrayMats[i]
+			local changed = false
+			try (
+				-- Topar Rebotes Infinitos a 5
+				if m.reflection_maxDepth > 5 do (m.reflection_maxDepth = 5; changed = true)
+				if m.refraction_maxDepth > 5 do (m.refraction_maxDepth = 5; changed = true)
+				
+				-- Topar Glossiness muy bajos para prevenir ruido irresoluble
+				if m.reflection_glossiness < 0.4 do (m.reflection_glossiness = 0.4; changed = true)
+				if m.refraction_glossiness < 0.4 do (m.refraction_glossiness = 0.4; changed = true)
+			) catch()
+			if changed do optimizedCount += 1
+			
+			pb_progress.value = i * step
+		)
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Trazado de Rayos optimizado!"
+		messageBox ("¡Aceleración masiva conseguida!\n\nSe han capado los rebotes excesivos (Max Depth) y limitado los brillos irreales en " + optimizedCount as string + " materiales.\n\nTus renders interiores no quedarán atrapados calculando reflejos infinitos y terminarán infinitamente más rápido.") title:"Raytrace Optimizer"
+	)
+	
+	on btn_shadow_cull pressed do (
+		local targetLgts = if rdo_target.state == 1 then (for o in selection where superclassof o == light collect o) else (lights as array)
+		if targetLgts.count == 0 do (
+			messageBox "No hay luces válidas seleccionadas o en la escena." title:"Aviso"
+			return()
+		)
+		
+		local cam = getActiveCamera()
+		if cam == undefined and selection.count == 1 and superclassof selection[1] == camera do cam = selection[1]
+		
+		if cam == undefined do (
+			messageBox "Debes seleccionar una Cámara o estar mirándola en el visor activo para usar el Culling de Sombras Espacial." title:"Aviso de Culling"
+			return()
+		)
+		
+		lbl_status.text = "Estado: Calculando Frustum de Sombras..."
+		pb_progress.value = 0
+		
+		local fovVal = 60.0
+		try(if isProperty cam #fov do fovVal = cam.fov)catch()
+		
+		local camPos = cam.transform.pos
+		local camDir = -cam.transform.row3
+		-- Ampliar el cono al 180% del FOV para que no afecte a luces que están justo en el borde de la pantalla
+		local maxAngle = (fovVal * 0.5) * 1.8 
+		
+		local culledCount = 0
+		local step = 100.0 / targetLgts.count
+		
+		with undo off (
+			for i = 1 to targetLgts.count do (
+				local l = targetLgts[i]
+				
+				-- Filtro "Safe-Guard": Si es una luz principal (Sol, Dome) nunca la tocamos
+				if not (isMainLight l) then (
+					local v = l.pos - camPos
+					local dist = length v
+					
+					-- Evitamos el error matemático de dividir por cero si la luz está exactamente en las coordenadas de la cámara
+					if dist > 0.01 then (
+						local dir = normalize v
+						local dotProd = dot dir camDir
+						if dotProd > 1.0 do dotProd = 1.0
+						if dotProd < -1.0 do dotProd = -1.0
+						
+						local lightAngle = acos dotProd
+						
+						-- CULLING INTELIGENTE (FRUSTOM):
+						-- Si el ángulo es mayor al cono visual (luz a tus espaldas o fuera de cámara)
+						if lightAngle > maxAngle then (
+							local changed = false
+							try(
+								local bo = l.baseObject
+								if hasProperty bo "shadows" and bo.shadows == true do (bo.shadows = false; changed = true)
+								if hasProperty bo "cast_shadows" and bo.cast_shadows == true do (bo.cast_shadows = false; changed = true)
+								if hasProperty bo "castShadows" and bo.castShadows == true do (bo.castShadows = false; changed = true)
+								if hasProperty bo "useShadows" and bo.useShadows == true do (bo.useShadows = false; changed = true)
+								if hasProperty l "shadows" and l.shadows == true do (l.shadows = false; changed = true)
+								if hasProperty l "castShadows" and l.castShadows == true do (l.castShadows = false; changed = true)
+							)catch()
+							if changed do culledCount += 1
+						) else (
+							-- OCLUSIÓN (RAYTRACING):
+							-- Si la luz SÍ está dentro del campo visual, disparamos un rayo láser para ver si hay una pared.
+							local r = ray camPos dir
+							local hits = intersectRayScene r
+							local occluded = false
+							
+							if hits != undefined then (
+								for h in hits do (
+									local hitPos = h[2].pos
+									local distToHit = distance camPos hitPos
+									
+									-- Si chocamos con algo que está ANTES de llegar a la luz...
+									if distToHit < dist then (
+										-- Inmunidad de Lámpara: si el obstáculo está muy cerca de la luz,
+										-- probablemente es el bombillo de cristal o la carcasa metálica.
+										-- Usamos un margen matemático adaptable o pequeño para no fallar por unidades de escena
+										if (dist - distToHit) > 0.01 do (
+											occluded = true
+											exit
+										)
+									)
+								)
+							)
+							
+							if occluded then (
+								local changed = false
+								try(
+									local bo = l.baseObject
+									if hasProperty bo "shadows" and bo.shadows == true do (bo.shadows = false; changed = true)
+									if hasProperty bo "cast_shadows" and bo.cast_shadows == true do (bo.cast_shadows = false; changed = true)
+									if hasProperty bo "castShadows" and bo.castShadows == true do (bo.castShadows = false; changed = true)
+									if hasProperty bo "useShadows" and bo.useShadows == true do (bo.useShadows = false; changed = true)
+									if hasProperty l "shadows" and l.shadows == true do (l.shadows = false; changed = true)
+									if hasProperty l "castShadows" and l.castShadows == true do (l.castShadows = false; changed = true)
+								)catch()
+								if changed do culledCount += 1
+							)
+						)
+					)
+				)
+				pb_progress.value = i * step
+			)
+		)
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Sombras parásitas purgadas!"
+		messageBox ("¡Render ultra-rápido activado con Raytracing y Culling Espacial!\n\nSe han purgado las sombras de " + culledCount as string + " luces que estaban a tus espaldas, o que estaban frente a ti pero tapadas por paredes sólidas.\n\nTus iluminaciones principales y visibles mantienen máxima calidad sin colapsar el procesador.") title:"Cazador de Sombras Parásitas"
+	)
+	
+	on btn_shadow_restore pressed do (
+		lbl_status.text = "Estado: Restaurando cálculos de sombras..."
+		pb_progress.value = 0
+		
+		local targetLgts = if rdo_target.state == 1 then (for o in selection where superclassof o == light collect o) else (lights as array)
+		local restoredCount = 0
+		local step = 100.0 / (if targetLgts.count > 0 then targetLgts.count else 1)
+		
+		with undo off (
+			for i = 1 to targetLgts.count do (
+				local l = targetLgts[i]
+				local changed = false
+				try(
+					local bo = l.baseObject
+					if hasProperty bo "shadows" and bo.shadows == false do (bo.shadows = true; changed = true)
+					if hasProperty bo "cast_shadows" and bo.cast_shadows == false do (bo.cast_shadows = true; changed = true)
+					if hasProperty bo "castShadows" and bo.castShadows == false do (bo.castShadows = true; changed = true)
+					if hasProperty bo "useShadows" and bo.useShadows == false do (bo.useShadows = true; changed = true)
+					if hasProperty l "shadows" and l.shadows == false do (l.shadows = true; changed = true)
+					if hasProperty l "castShadows" and l.castShadows == false do (l.castShadows = true; changed = true)
+				)catch()
+				
+				if changed do restoredCount += 1
+				pb_progress.value = i * step
+			)
+		)
+		
+		pb_progress.value = 100
+		lbl_status.text = "Estado: ¡Sombras originales restauradas!"
+		messageBox ("Se ha devuelto la capacidad matemática de emitir sombras a " + restoredCount as string + " luces de tu escena.") title:"Restaurador de Luces"
+	)
+)
+
+createDialog PBRGammaTool
